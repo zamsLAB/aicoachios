@@ -4,9 +4,10 @@ import Capacitor
 import UnityAds
 import FirebaseCore
 import AppTrackingTransparency
+import GoogleMobileAds
 
 @UIApplicationMain
-class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, UADSBannerViewDelegate, UnityAdsInitializationDelegate, UnityAdsLoadDelegate, UnityAdsShowDelegate {
+class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, UADSBannerViewDelegate, UnityAdsInitializationDelegate, UnityAdsLoadDelegate, UnityAdsShowDelegate, BannerViewDelegate, FullScreenContentDelegate {
 
     var window: UIWindow?
 
@@ -24,11 +25,19 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, U
     let rewardedPlacement = "BP_Rewarded_iOS"
     let interstitialPlacement = "BP_Interstitial_iOS"
 
+    // iOS AdMob configuration
+    let admobInterstitialAdUnitId = "ca-app-pub-6698738823810950/8540666078"
+    let admobRewardedAdUnitId = "ca-app-pub-6698738823810950/7036012714"
+
     var currentBannerView: UADSBannerView?
+    var admobBannerView: BannerView?
+    var admobInterstitial: InterstitialAd?
+    var admobRewarded: RewardedAd?
     var bridgeWebView: WKWebView?
     private var attRequested = false
     private var unityAdsInitializationStarted = false
     private var unityAdsReady = false
+    private var admobReady = false
     private var pendingBannerRequest = false
     private var initRetryCount = 0
 
@@ -36,6 +45,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, U
 
         // Firebase 초기화
         FirebaseApp.configure()
+        initializeAdMobIfNeeded()
 
         NotificationCenter.default.addObserver(
             self,
@@ -79,13 +89,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, U
                     ATTrackingManager.requestTrackingAuthorization { status in
                         print("ATT status: \(status.rawValue)")
                         DispatchQueue.main.async {
+                            self.initializeAdMobIfNeeded()
                             self.initializeUnityAdsIfNeeded()
                         }
                     }
                 } else {
+                    self.initializeAdMobIfNeeded()
                     self.initializeUnityAdsIfNeeded()
                 }
             } else {
+                self.initializeAdMobIfNeeded()
                 self.initializeUnityAdsIfNeeded()
             }
         }
@@ -95,6 +108,55 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, U
         guard !unityAdsInitializationStarted else { return }
         unityAdsInitializationStarted = true
         UnityAds.initialize(gameId, testMode: testMode, initializationDelegate: self)
+    }
+
+    private func initializeAdMobIfNeeded() {
+        guard !admobReady else { return }
+
+        if testMode {
+            MobileAds.shared.requestConfiguration.testDeviceIdentifiers = ["EMULATOR"]
+        }
+
+        MobileAds.shared.start { [weak self] status in
+            guard let self = self else { return }
+            self.admobReady = true
+            print("AdMob initialized successfully")
+            DispatchQueue.main.async {
+                self.loadAdMobAds()
+            }
+        }
+    }
+
+    private func loadAdMobAds() {
+        guard admobReady else { return }
+
+        let interstitialId = testMode
+            ? "ca-app-pub-3940256099942544/1033173712"
+            : admobInterstitialAdUnitId
+        InterstitialAd.load(with: interstitialId, request: Request()) { [weak self] ad, error in
+            guard let self = self else { return }
+            if let error = error {
+                print("AdMob interstitial load failed: \(error.localizedDescription)")
+                return
+            }
+            self.admobInterstitial = ad
+            ad?.fullScreenContentDelegate = self
+            print("AdMob interstitial loaded")
+        }
+
+        let rewardedId = testMode
+            ? "ca-app-pub-3940256099942544/5224354917"
+            : admobRewardedAdUnitId
+        RewardedAd.load(with: rewardedId, request: Request()) { [weak self] ad, error in
+            guard let self = self else { return }
+            if let error = error {
+                print("AdMob rewarded load failed: \(error.localizedDescription)")
+                return
+            }
+            self.admobRewarded = ad
+            ad?.fullScreenContentDelegate = self
+            print("AdMob rewarded ad loaded")
+        }
     }
 
     // MARK: - Capacitor 브릿지 로드 및 JS 메시지 핸들러 등록
@@ -119,6 +181,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, U
             showRewardedAd: function() { window.webkit.messageHandlers.showRewardedAd.postMessage(null); },
             showInterstitialAd: function() { window.webkit.messageHandlers.showInterstitialAd.postMessage(null); }
         };
+        window.AdMobAdsBridge = window.UnityAdsBridge;
         """
         // 이후 페이지 로드용
         userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -269,6 +332,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, U
 
     @objc public func showRewardedAd() {
         DispatchQueue.main.async {
+            if let rewarded = self.admobRewarded,
+               let rootVC = self.currentRootViewController() {
+                rewarded.present(from: rootVC, userDidEarnRewardHandler: {
+                    self.evaluateJS(script: "window.dispatchEvent(new CustomEvent('unityRewardCompleted'));")
+                })
+                return
+            }
             guard self.unityAdsReady else {
                 self.evaluateJS(script: "window.dispatchEvent(new CustomEvent('unityAdFailed', { detail: 'not_ready' }));")
                 return
@@ -283,6 +353,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, U
 
     @objc public func showInterstitialAd() {
         DispatchQueue.main.async {
+            if let interstitial = self.admobInterstitial,
+               let rootVC = self.currentRootViewController() {
+                interstitial.present(from: rootVC)
+                return
+            }
             guard self.unityAdsReady else {
                 self.evaluateJS(script: "window.dispatchEvent(new CustomEvent('unityAdFailed', { detail: 'not_ready' }));")
                 return
@@ -292,6 +367,37 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler, U
                 return
             }
             UnityAds.show(rootVC, placementId: self.interstitialPlacement, showDelegate: self)
+        }
+    }
+
+    // MARK: - Google AdMob Full-Screen Delegate
+    func ad(_ ad: FullScreenPresentingAd, didFailToPresentFullScreenContentWithError error: Error) {
+        print("AdMob failed to present: \(error.localizedDescription)")
+        if ad is InterstitialAd {
+            admobInterstitial = nil
+            DispatchQueue.main.async {
+                self.loadAdMobAds()
+                self.showInterstitialAd()
+            }
+        } else if ad is RewardedAd {
+            admobRewarded = nil
+            DispatchQueue.main.async {
+                self.loadAdMobAds()
+                self.showRewardedAd()
+            }
+        }
+    }
+
+    func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) {
+        DispatchQueue.main.async {
+            if ad is InterstitialAd {
+                self.admobInterstitial = nil
+                self.evaluateJS(script: "window.dispatchEvent(new CustomEvent('unityInterstitialCompleted'));")
+                self.loadAdMobAds()
+            } else if ad is RewardedAd {
+                self.admobRewarded = nil
+                self.loadAdMobAds()
+            }
         }
     }
 
