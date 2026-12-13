@@ -198,7 +198,7 @@
         <dict><key>SKAdNetworkIdentifier</key><string>uw77j35x4d.skadnetwork</string></dict>
     </array>
     <key>GADApplicationIdentifier</key>
-    <string>ca-app-pub-3940256099942544~1458002511</string>
+    <string>ca-app-pub-6698738823810950~3272912009</string>
     <key>NSUserTrackingUsageDescription</key>
     <string>맞춤형 광고 제공 및 서비스 개선을 위해 권한이 필요합니다.</string>
     <key>UIViewControllerBasedStatusBarAppearance</key>
